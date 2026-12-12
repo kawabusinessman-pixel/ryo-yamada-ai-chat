@@ -127,7 +127,8 @@ export default function Home() {
       if (!response.ok) throw new Error(data.error?.message || data.message || "Permintaan chat gagal.");
       const answer = data.choices?.[0]?.message?.content;
       if (!answer) throw new Error("Model tidak mengembalikan jawaban.");
-      setConversations(prev => prev.map(c => c.id === activeId ? { ...c, messages: [...nextMessages, { role: "assistant", content: answer }], updatedAt: Date.now() } : c).sort((a,b)=>b.updatedAt-a.updatedAt));
+      const assistantMessage: Msg = { role: "assistant", content: String(answer) };
+      setConversations(prev => prev.map(c => c.id === activeId ? { ...c, messages: [...nextMessages, assistantMessage], updatedAt: Date.now() } : c).sort((a,b)=>b.updatedAt-a.updatedAt));
     } catch (e) {
       const message = e instanceof Error ? e.message : "Terjadi kesalahan.";
       setNotice(message);
