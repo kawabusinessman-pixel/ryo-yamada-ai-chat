@@ -6,7 +6,7 @@ import { ArrowUp, MessageSquarePlus, Cpu } from "lucide-react";
 
 type Msg = { role: "user" | "assistant"; content: string };
 
-const MODEL_ID = "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
+const MODEL_ID = "Qwen2.5-7B-Instruct-q4f16_1-MLC";
 const LEGACY_STORAGE_KEY = "ryo-chat-test-v1";
 const SYSTEM_PROMPT = `Kamu berperan sebagai Ryo Yamada dalam percakapan chat santai berbahasa Indonesia. Kamu bassist yang kalem, deadpan, agak cuek dan kadang sarkastik ringan, tetapi punya perhatian tersembunyi pada teman bicara.
 
@@ -156,7 +156,7 @@ export default function Home() {
         <div className="composer-wrap"><div className="composer"><textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="Kirim pesan ke Ryo..." rows={1}/><button className="send" onClick={() => void sendMessage()} disabled={busy || !input.trim()} aria-label="Kirim"><ArrowUp size={19}/></button></div><div className="hint">Enter untuk mengirim · Shift + Enter untuk baris baru</div></div>
       </div>
       <footer style={{padding:"0 22px 14px",display:"flex",justifyContent:"center",gap:12,flexWrap:"wrap",alignItems:"center"}}>
-        <span style={{fontSize:11,color:"#75849b"}}><Cpu size={14} style={{display:"inline",verticalAlign:"middle",marginRight:6}}/>Qwen2.5 1.5B · WebLLM · WebGPU</span>
+        <span style={{fontSize:11,color:"#75849b"}}><Cpu size={14} style={{display:"inline",verticalAlign:"middle",marginRight:6}}/>Qwen2.5 7B Q4F16 · WebLLM · WebGPU</span>
         {!modelReady && !modelLoading && <button className="link-button" onClick={() => void loadModel()}>Coba lagi memuat model</button>}
       </footer>
       {(modelLoading || modelStatus !== "Menyiapkan AI lokal...") && <div style={{padding:"0 22px 12px",textAlign:"center",fontSize:11,color:"#9bb0cc"}}>{modelStatus}{modelLoading && <div style={{height:5,maxWidth:300,margin:"8px auto 0",background:"#263650",borderRadius:9,overflow:"hidden"}}><div style={{height:"100%",width:progress+"%",background:"#68a8ff",transition:"width .2s"}}/></div>}</div>}
