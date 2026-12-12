@@ -120,7 +120,7 @@ export default function Home() {
       const result = await engine.chat.completions.create({ messages, temperature: 0.8, max_tokens: 700 });
       const answer = result.choices[0]?.message?.content;
       if (!answer) throw new Error("Model tidak mengembalikan jawaban.");
-      setConversations(prev => prev.map(c => c.id === activeId ? { ...c, messages: [...nextMessages, { role: "assistant", content: String(answer) }], updatedAt: Date.now() } : c).sort((a,b)=>b.updatedAt-a.updatedAt));
+      setConversations(prev => prev.map(c => c.id === activeId ? { ...c, messages: [...nextMessages, { role: "assistant" as const, content: String(answer) }], updatedAt: Date.now() } : c).sort((a,b)=>b.updatedAt-a.updatedAt));
     } catch (e) {
       const message = e instanceof Error ? e.message : "Terjadi kesalahan saat menjalankan model.";
       setNotice(message);
