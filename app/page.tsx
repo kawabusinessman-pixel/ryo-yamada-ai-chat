@@ -86,7 +86,11 @@ export default function Home() {
     }
     const current = conversations.find(c => c.id === chatId);
     const nextMessages: Msg[] = [...(current?.messages || []), { role: "user", content: prompt }];
-    setConversations(prev => prev.map(c => c.id === chatId ? { ...c, title: c.messages.length ? c.title : prompt.slice(0,36), messages: nextMessages, updatedAt: Date.now() } : c));
+    if (current) {
+      setConversations(prev => prev.map(c => c.id === chatId ? { ...c, title: c.messages.length ? c.title : prompt.slice(0,36), messages: nextMessages, updatedAt: Date.now() } : c));
+    } else {
+      setConversations(prev => [{ id: chatId, title: prompt.slice(0,36), messages: nextMessages, updatedAt: Date.now() }, ...prev]);
+    }
     setInput(""); setBusy(true); setNotice("");
     try {
       if (!engineRef.current) await loadModel();
