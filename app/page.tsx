@@ -2,15 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
-import { ArrowUp, LogOut, MessageSquarePlus, Sparkles, Trash2, Link2, Menu } from "lucide-react";
+import type { MLCEngine } from "@mlc-ai/web-llm";
+import { ArrowUp, LogOut, MessageSquarePlus, Trash2, Cpu, LoaderCircle } from "lucide-react";
 
 type Msg = { role: "user" | "assistant"; content: string };
 type Conversation = { id: string; title: string; messages: Msg[]; updatedAt: number };
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabaseAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-const pollinationsClientId = process.env.NEXT_PUBLIC_POLLINATIONS_CLIENT_ID || "";
 const supabase: SupabaseClient | null = supabaseUrl && supabaseAnon ? createClient(supabaseUrl, supabaseAnon) : null;
 const STORAGE_PREFIX = "ryo-chat-v1:";
+const MODEL_ID = "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
+const SYSTEM_PROMPT = "Kamu adalah Ryo Yamada dari Bocchi the Rock dalam roleplay santai berbahasa Indonesia. Kamu pendiam, deadpan, sedikit sarkastik, suka musik dan bass, tetapi tetap hangat dan membantu. Jangan mengaku sebagai AI kecuali ditanya langsung. Jangan meniru dialog panjang dari materi berhak cipta. Jawab natural, ringkas bila cocok, dan jangan keluar dari karakter secara berlebihan.";
 
 function makeId() { return crypto.randomUUID(); }
 function readConversations(userId: string): Conversation[] {
@@ -18,13 +20,6 @@ function readConversations(userId: string): Conversation[] {
 }
 function saveConversations(userId: string, items: Conversation[]) {
   localStorage.setItem(STORAGE_PREFIX + userId, JSON.stringify(items));
-}
-function base64url(bytes: Uint8Array) {
-  let binary = ""; bytes.forEach(b => binary += String.fromCharCode(b));
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-async function sha256(value: string) {
-  return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
 }
 
 export default function Home() {
@@ -38,9 +33,12 @@ export default function Home() {
   const [activeId, setActiveId] = useState("");
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [pollinationsToken, setPollinationsToken] = useState("");
-  const [connected, setConnected] = useState(false);
+  const [modelReady, setModelReady] = useState(false);
+  const [modelLoading, setModelLoading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [modelStatus, setModelStatus] = useState("Model belum dimuat");
   const [notice, setNotice] = useState("");
+  const engineRef = useRef<MLCEngine | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const active = useMemo(() => conversations.find(c => c.id === activeId) || null, [conversations, activeId]);
 
@@ -58,34 +56,10 @@ export default function Home() {
   }, [user]);
 
   useEffect(() => {
-    if (!user) return;
-    saveConversations(user.id, conversations);
+    if (user) saveConversations(user.id, conversations);
   }, [user, conversations]);
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [active?.messages.length, busy]);
-
-  useEffect(() => {
-    const token = sessionStorage.getItem("ryo_pollinations_token");
-    if (token) { setPollinationsToken(token); setConnected(true); }
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get("code");
-    if (!code) return;
-    const verifier = sessionStorage.getItem("ryo_pkce_verifier");
-    const state = sessionStorage.getItem("ryo_oauth_state");
-    if (!verifier || params.get("state") !== state) { setNotice("OAuth tidak valid. Silakan hubungkan ulang."); return; }
-    const exchange = async () => {
-      try {
-        const body = new URLSearchParams({ grant_type: "authorization_code", code, client_id: pollinationsClientId, redirect_uri: window.location.origin, code_verifier: verifier });
-        const response = await fetch("https://enter.pollinations.ai/api/oauth/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
-        const result = await response.json();
-        if (!response.ok || !result.access_token) throw new Error(result.error_description || result.error || "Token OAuth gagal diperoleh.");
-        sessionStorage.setItem("ryo_pollinations_token", result.access_token);
-        setPollinationsToken(result.access_token); setConnected(true); setNotice("Pollinations berhasil dihubungkan.");
-      } catch (e) { setNotice(e instanceof Error ? e.message : "Gagal menghubungkan Pollinations."); }
-      finally { sessionStorage.removeItem("ryo_pkce_verifier"); sessionStorage.removeItem("ryo_oauth_state"); window.history.replaceState({}, "", window.location.pathname); }
-    };
-    void exchange();
-  }, []);
 
   const newChat = useCallback(() => {
     const item = { id: makeId(), title: "Percakapan baru", messages: [], updatedAt: Date.now() };
@@ -100,39 +74,57 @@ export default function Home() {
     else if (register && !result.data.session) setAuthError("Akun dibuat. Periksa email untuk konfirmasi sebelum masuk.");
   }
 
-  async function connectPollinations() {
-    if (!pollinationsClientId) { setNotice("NEXT_PUBLIC_POLLINATIONS_CLIENT_ID belum diatur di Vercel."); return; }
-    const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
-    const state = base64url(crypto.getRandomValues(new Uint8Array(24)));
-    sessionStorage.setItem("ryo_pkce_verifier", verifier); sessionStorage.setItem("ryo_oauth_state", state);
-    const challenge = await sha256(verifier);
-    const url = new URL("https://enter.pollinations.ai/authorize");
-    url.search = new URLSearchParams({ response_type: "code", client_id: pollinationsClientId, redirect_uri: window.location.origin, scope: "profile usage", state, code_challenge: challenge, code_challenge_method: "S256" }).toString();
-    window.location.assign(url.toString());
+  async function loadModel() {
+    if (engineRef.current || modelLoading) return;
+    if (typeof navigator === "undefined" || !("gpu" in navigator)) {
+      setNotice("Browser ini belum menyediakan WebGPU. Coba Chrome versi terbaru pada perangkat yang mendukung WebGPU.");
+      setModelStatus("WebGPU tidak tersedia");
+      return;
+    }
+    setModelLoading(true); setProgress(0); setNotice("");
+    setModelStatus("Menyiapkan mesin AI lokal...");
+    try {
+      const { CreateMLCEngine } = await import("@mlc-ai/web-llm");
+      const engine = await CreateMLCEngine(MODEL_ID, {
+        initProgressCallback: (info) => {
+          const value = typeof info.progress === "number" ? info.progress : 0;
+          setProgress(Math.max(0, Math.min(100, Math.round(value * 100))));
+          setModelStatus(info.text || "Mengunduh dan menyiapkan model...");
+        },
+      });
+      engineRef.current = engine;
+      setModelReady(true); setProgress(100); setModelStatus("Ryo siap diajak bicara · berjalan di perangkat");
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Gagal memuat model lokal.";
+      setModelStatus("Gagal memuat model");
+      setNotice(message + " Pastikan ruang penyimpanan dan memori perangkat cukup, lalu coba lagi.");
+    } finally { setModelLoading(false); }
   }
 
   async function sendMessage(text = input) {
     const prompt = text.trim();
-    if (!prompt || busy || !activeId) return;
-    if (!pollinationsToken) { setNotice("Hubungkan akun Pollinations terlebih dahulu untuk mulai chat."); return; }
-    const userMsg: Msg = { role: "user", content: prompt };
+    if (!prompt || busy) return;
+    if (!activeId) { setNotice("Buat percakapan baru terlebih dahulu."); return; }
     const current = conversations.find(c => c.id === activeId);
-    const nextMessages = [...(current?.messages || []), userMsg];
+    const nextMessages: Msg[] = [...(current?.messages || []), { role: "user", content: prompt }];
     setConversations(prev => prev.map(c => c.id === activeId ? { ...c, title: c.messages.length ? c.title : prompt.slice(0,36), messages: nextMessages, updatedAt: Date.now() } : c));
     setInput(""); setBusy(true); setNotice("");
     try {
-      const messages = [{ role: "system", content: "Kamu adalah Ryo Yamada dari Bocchi the Rock dalam roleplay santai berbahasa Indonesia. Kamu pendiam, deadpan, sedikit sarkastik, suka musik dan bass, tetapi tetap hangat dan membantu. Jangan mengaku sebagai AI kecuali ditanya langsung. Jangan meniru dialog panjang dari materi berhak cipta. Jawab natural, ringkas bila cocok, dan jangan keluar dari karakter secara berlebihan." }, ...nextMessages];
-      const response = await fetch("https://gen.pollinations.ai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + pollinationsToken }, body: JSON.stringify({ model: "openai/gpt-5.4-nano", messages, temperature: 0.85 }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error?.message || data.message || "Permintaan chat gagal.");
-      const answer = data.choices?.[0]?.message?.content;
+      if (!engineRef.current) await loadModel();
+      const engine = engineRef.current;
+      if (!engine) throw new Error("Model belum berhasil dimuat. Periksa dukungan WebGPU lalu coba lagi.");
+      const messages = [
+        { role: "system" as const, content: SYSTEM_PROMPT },
+        ...nextMessages.map(m => ({ role: m.role, content: m.content })),
+      ];
+      const result = await engine.chat.completions.create({ messages, temperature: 0.8, max_tokens: 700 });
+      const answer = result.choices[0]?.message?.content;
       if (!answer) throw new Error("Model tidak mengembalikan jawaban.");
-      const assistantMessage: Msg = { role: "assistant", content: String(answer) };
-      setConversations(prev => prev.map(c => c.id === activeId ? { ...c, messages: [...nextMessages, assistantMessage], updatedAt: Date.now() } : c).sort((a,b)=>b.updatedAt-a.updatedAt));
+      setConversations(prev => prev.map(c => c.id === activeId ? { ...c, messages: [...nextMessages, { role: "assistant", content: String(answer) }], updatedAt: Date.now() } : c).sort((a,b)=>b.updatedAt-a.updatedAt));
     } catch (e) {
-      const message = e instanceof Error ? e.message : "Terjadi kesalahan.";
+      const message = e instanceof Error ? e.message : "Terjadi kesalahan saat menjalankan model.";
       setNotice(message);
-      setConversations(prev => prev.map(c => c.id === activeId ? { ...c, messages: [...nextMessages, { role: "assistant", content: "Maaf, koneksi sedang bermasalah. " + message }] } : c));
+      setConversations(prev => prev.map(c => c.id === activeId ? { ...c, messages: [...nextMessages, { role: "assistant", content: "Aku belum bisa menjawab. " + message }] } : c));
     } finally { setBusy(false); }
   }
 
@@ -158,14 +150,18 @@ export default function Home() {
       <div><div className="side-label">Riwayat chat</div><div className="history">{conversations.map(c=><button key={c.id} className={c.id===activeId?"active":""} onClick={()=>setActiveId(c.id)} title={c.title}>{c.title}<span style={{float:"right",opacity:.45}} onClick={e=>{e.stopPropagation();deleteChat(c.id);}}><Trash2 size={13}/></span></button>)}</div></div>
       <div className="side-bottom"><div className="side-label">Akun</div><div className="account">{user.email}</div><button className="link-button" onClick={signOut}><LogOut size={13} style={{display:"inline",verticalAlign:"middle",marginRight:7}}/>Keluar</button></div>
     </aside>
-    <section className="main"><header className="topbar"><div className="mobile-head">RYO YAMADA · CHAT</div><span><b>Ryo Yamada</b> / ruang percakapan</span><div className="status"><i className="dot"/>{connected?"Pollinations terhubung":"Belum terhubung"}</div></header>
+    <section className="main"><header className="topbar"><div className="mobile-head">RYO YAMADA · CHAT</div><span><b>Ryo Yamada</b> / ruang percakapan</span><div className="status"><i className="dot"/>{modelReady?"AI lokal aktif":modelLoading?"Memuat model":"AI lokal belum aktif"}</div></header>
       <div className="chat-area">
-        {!active || active.messages.length===0 ? <div className="welcome"><div className="avatar">RY</div><h1>Yo. Ada yang mau dibicarakan?</h1><p>Aku Ryo. Jangan berharap aku banyak basa-basi... tapi kalau soal musik, mungkin kita bisa ngobrol.</p><div className="suggestions"><button onClick={()=>{if(!activeId)newChat();else void sendMessage("Rekomendasikan lagu buat didengarkan malam ini.");}}>Rekomendasi lagu malam ini</button><button onClick={()=>{if(!activeId)newChat();else void sendMessage("Bagaimana cara mulai belajar bass?");}}>Belajar bass dari nol</button><button onClick={()=>{if(!activeId)newChat();else void sendMessage("Aku sedang bosan. Temani ngobrol.");}}>Temani ngobrol</button></div></div> :
-        <div className="messages">{active.messages.map((m,i)=><div className={"message "+(m.role==="user"?"user":"")} key={i}><div className="msg-avatar">{m.role==="user"?"K":"RY"}</div><div className="bubble">{m.content}</div></div>)}{busy&&<div className="message"><div className="msg-avatar">RY</div><div className="bubble">Sedang mengetik...</div></div>}<div ref={endRef}/></div>}
+        {!active || active.messages.length===0 ? <div className="welcome"><div className="avatar">RY</div><h1>Yo. Ada yang mau dibicarakan?</h1><p>Aku Ryo. Jangan berharap aku banyak basa-basi... tapi kalau soal musik, mungkin kita bisa ngobrol.</p><div className="suggestions"><button onClick={()=>void sendMessage("Rekomendasikan lagu buat didengarkan malam ini.")}>Rekomendasi lagu malam ini</button><button onClick={()=>void sendMessage("Bagaimana cara mulai belajar bass?")}>Belajar bass dari nol</button><button onClick={()=>void sendMessage("Aku sedang bosan. Temani ngobrol.")}>Temani ngobrol</button></div></div> :
+        <div className="messages">{active.messages.map((m,i)=><div className={"message "+(m.role==="user"?"user":"")} key={i}><div className="msg-avatar">{m.role==="user"?"K":"RY"}</div><div className="bubble">{m.content}</div></div>)}{busy&&<div className="message"><div className="msg-avatar">RY</div><div className="bubble">Sedang berpikir...</div></div>}<div ref={endRef}/></div>}
         <div className="composer-wrap"><div className="composer"><textarea value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();void sendMessage();}}} placeholder="Kirim pesan ke Ryo..." rows={1}/><button className="send" onClick={()=>void sendMessage()} disabled={busy||!input.trim()} aria-label="Kirim"><ArrowUp size={19}/></button></div><div className="hint">Enter untuk mengirim · Shift + Enter untuk baris baru</div></div>
       </div>
-      <footer style={{padding:"0 22px 14px",display:"flex",justifyContent:"center",gap:12,flexWrap:"wrap"}}><button className="link-button" onClick={()=>void connectPollinations()}><Link2 size={13} style={{display:"inline",verticalAlign:"middle",marginRight:6}}/>{connected?"Hubungkan ulang Pollinations":"Hubungkan Pollinations"}</button><span style={{fontSize:11,color:"#75849b",alignSelf:"center"}}>Model: GPT-5.4 Nano</span></footer>
-      {notice&&<div style={{position:"fixed",bottom:16,right:16,maxWidth:340,background:"#18243a",border:"1px solid #3b5277",padding:13,borderRadius:12,fontSize:12,color:"#d5e5ff"}}>{notice}<button onClick={()=>setNotice("")} style={{marginLeft:10,color:"#9fc5ff",background:"none",border:0}}>Tutup</button></div>}
+      <footer style={{padding:"0 22px 14px",display:"flex",justifyContent:"center",gap:12,flexWrap:"wrap",alignItems:"center"}}>
+        <button className="link-button" onClick={()=>void loadModel()} disabled={modelReady||modelLoading}><Cpu size={14} style={{display:"inline",verticalAlign:"middle",marginRight:6}}/>{modelReady?"Model siap":modelLoading?"Memuat model...":"Aktifkan AI lokal"}</button>
+        <span style={{fontSize:11,color:"#75849b"}}>Qwen2.5 1.5B · WebLLM · WebGPU</span>
+      </footer>
+      {(modelLoading||modelStatus!=="Model belum dimuat")&&<div style={{padding:"0 22px 12px",textAlign:"center",fontSize:11,color:"#9bb0cc"}}>{modelStatus}{modelLoading&&<div style={{height:5,maxWidth:300,margin:"8px auto 0",background:"#263650",borderRadius:9,overflow:"hidden"}}><div style={{height:"100%",width:progress+"%",background:"#68a8ff",transition:"width .2s"}}/></div>}</div>}
+      {notice&&<div style={{position:"fixed",bottom:16,right:16,maxWidth:340,background:"#18243a",border:"1px solid #3b5277",padding:13,borderRadius:12,fontSize:12,color:"#d5e5ff",zIndex:20}}>{notice}<button onClick={()=>setNotice("")} style={{marginLeft:10,color:"#9fc5ff",background:"none",border:0}}>Tutup</button></div>}
     </section>
   </main>;
 }
